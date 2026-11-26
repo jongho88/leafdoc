@@ -1,5 +1,5 @@
 // 잎닥터 서비스 워커: 앱 화면만 저장해 두고, AI/식별 요청은 항상 인터넷으로 보냅니다.
-const CACHE = 'leafdoc-v1';
+const CACHE = 'leafdoc-v2';
 const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

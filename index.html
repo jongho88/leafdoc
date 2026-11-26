@@ -205,26 +205,43 @@ async function identifyPlant(apiDataUrl){
 }
 
 /* ============ API: Gemini ============ */
-async function gemini(parts, temperature=0.4){
-  const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel())}:generateContent?key=${encodeURIComponent(geminiKey())}`;
+const FALLBACK_MODEL='gemini-flash-lite-latest';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function geminiOnce(model, parts, temperature){
+  const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey())}`;
   let r;
   try{
     r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
       contents:[{role:'user',parts}],
       generationConfig:{temperature,responseMimeType:'application/json'}
     })});
-  }catch(e){ throw new Error('Gemini에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'); }
+  }catch(e){ const err=new Error('Gemini에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'); err.retry=true; throw err; }
   if(!r.ok){
     const j=await r.json().catch(()=>({}));
     const m=j.error?.message||'';
-    if(r.status===429) throw new Error('오늘 무료 사용량을 다 썼거나 너무 자주 요청했어요. 잠시 후 다시 해 주세요.');
-    if(r.status===400 && /API key/i.test(m)) throw new Error('Gemini API 키가 올바르지 않아요. 설정에서 확인해 주세요.');
-    if(r.status===404) throw new Error(`모델 "${geminiModel()}"을 찾을 수 없어요. 설정에서 모델 이름을 바꿔 주세요.`);
-    throw new Error(`Gemini 오류 (${r.status}) ${m.slice(0,150)}`);
+    let err;
+    if(r.status===503||r.status===500){ err=new Error('Google 서버가 잠시 붐벼요. 조금 뒤 다시 시도해 주세요.'); err.retry=true; err.busy=true; }
+    else if(r.status===429) err=new Error('오늘 무료 사용량을 다 썼거나 너무 자주 요청했어요. 잠시 후 다시 해 주세요.');
+    else if((r.status===400||r.status===401||r.status===403) && /key|auth|credential/i.test(m)) err=new Error('Gemini API 키가 올바르지 않아요. 설정에서 확인해 주세요.');
+    else if(r.status===404){ err=new Error(`모델 "${model}"을 찾을 수 없어요. 설정에서 모델 이름을 바꿔 주세요.`); err.notFound=true; }
+    else err=new Error(`Gemini 오류 (${r.status}) ${m.slice(0,150)}`);
+    throw err;
   }
   const j=await r.json();
   const text=(j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('');
   return parseJSON(text);
+}
+async function gemini(parts, temperature=0.4){
+  const main=geminiModel();
+  let last;
+  for(let i=0;i<3;i++){   // 붐비면 1초, 3초 쉬고 다시
+    try{ return await geminiOnce(main,parts,temperature); }
+    catch(e){ last=e; if(!e.retry) break; if(i<2) await sleep(i===0?1000:3000); }
+  }
+  if((last.busy||last.notFound) && main!==FALLBACK_MODEL){
+    try{ return await geminiOnce(FALLBACK_MODEL,parts,temperature); }catch(e){ last=e; }
+  }
+  throw last;
 }
 function parseJSON(text){
   try{ return JSON.parse(text); }catch(e){}
@@ -384,7 +401,8 @@ settings_after(v){
     try{ const r=await gemini([{text:'JSON으로만 답해: {"ok":true}'}],0); lines.push(r.ok?'✅ Gemini 연결 성공':'⚠️ Gemini 응답이 이상해요'); }catch(e){ lines.push('❌ Gemini: '+e.message); }
     try{
       const r=await fetch(`https://my-api.plantnet.org/v2/quota/daily?api-key=${encodeURIComponent(plantnetKey())}`);
-      lines.push(r.ok?'✅ Pl@ntNet 연결 성공':`❌ Pl@ntNet 오류 (${r.status}) — 키와 허용 도메인을 확인해 주세요`);
+      if(r.ok) lines.push('✅ Pl@ntNet 연결 성공');
+      else { const t=await r.text().catch(()=> ''); lines.push(`❌ Pl@ntNet 오류 (${r.status}) ${t.slice(0,120)} — 이 앱 주소: ${location.origin}`); }
     }catch(e){ lines.push('❌ Pl@ntNet: 연결 실패 — "expose my API key"와 허용 도메인 설정을 확인해 주세요'); }
     out.innerHTML=lines.map(l=>`<p>${esc(l)}</p>`).join('');
   };
