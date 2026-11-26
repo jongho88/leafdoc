@@ -257,6 +257,12 @@ async function koreanNames(cands){
   return cands.map((c,i)=>({...c, ko:(out.names||[])[i] || c.common || c.sci}));
 }
 
+async function geminiIdentify(apiDataUrl){
+  const out=await gemini([{text:`이 사진 속 실내 식물의 종류를 추정해 줘. 가능성 높은 순서로 최대 3개.
+JSON으로만 답해: {"candidates":[{"ko":"한국 유통명","sci":"학명","score":0.0~1.0}]}
+식물이 아니면 {"candidates":[]}`}, img(apiDataUrl)],0.2);
+  return (out.candidates||[]).filter(c=>c&&(c.ko||c.sci)).slice(0,3).map(c=>({ko:c.ko||c.sci,sci:c.sci||'',score:Math.max(0,Math.min(1,+c.score||0)),src:'gemini'}));
+}
 function plantContext(plant, history){
   const hist = history.slice(0,3).map(d=>{
     const r=d.result||{}; const done=(r.todo||[]).filter((_,i)=>d.checks?.[i]);
@@ -418,7 +424,7 @@ async addPhoto(){
 },
 addPhoto_after(){
   bindBack();
-  $('#shotBtn').onclick=async()=>{ const p=await pickPhoto(); if(p){ draft.photo=p; render(); } };
+  $('#shotBtn').onclick=async()=>{ const p=await pickPhoto(); if(p){ draft.photo=p; draft.triedGemini=false; draft.idError=''; render(); } };
   const id=$('#idBtn'); if(id) id.onclick=async()=>{
     $('#app').innerHTML=topbar('식물 등록')+loadingHTML('어떤 식물인지 알아보는 중');
     try{
@@ -435,7 +441,7 @@ async addInfo(){
   const candHTML = c.length ? c.map((x,i)=>`<button class="cand ${draft.pick===i?'on':''}" data-i="${i}">
       <div style="flex:1"><div class="hand" style="font-size:1.25rem">${esc(x.ko)}</div><div class="sci">${esc(x.sci)}</div>
       <div class="bar"><i style="width:${Math.round(x.score*100)}%"></i></div></div><div class="small">${Math.round(x.score*100)}%</div></button>`).join('')
-    : `<p>${draft.idError?`<span class="err" style="display:block">${esc(draft.idError)}</span>`:'종류를 알아내지 못했어요.'}</p>`;
+    : `<p>${draft.idError?`<span class="err" style="display:block">${esc(draft.idError)}</span>`:'종류를 알아내지 못했어요.'}</p>${draft.triedGemini?'':'<button class="btn soil" id="gemId">🤖 Gemini로 종류 알아보기</button>'}`;
   return topbar('식물 등록',true)
   + `<img class="hero" src="${draft.photo.store}" alt="">
   <div class="card"><h3>이 식물이 맞나요?</h3>${candHTML}
@@ -454,6 +460,14 @@ async addInfo(){
 },
 addInfo_after(){
   bindBack({name:'addPhoto'});
+  const gb=$('#gemId'); if(gb) gb.onclick=async()=>{
+    draft.nickname=$('#nick').value;
+    $('#app').innerHTML=topbar('식물 등록')+loadingHTML('Gemini가 살펴보는 중');
+    draft.triedGemini=true;
+    try{ draft.cands=await geminiIdentify(draft.photo.api); draft.pick=draft.cands.length?0:-1; draft.idError=draft.cands.length?'':'Gemini도 종류를 알아내지 못했어요. 직접 입력해 주세요.'; }
+    catch(e){ draft.cands=[]; draft.pick=-1; draft.idError=e.message; }
+    go({name:'addInfo'});
+  };
   const keep=()=>{ draft.nickname=$('#nick').value; const m=$('#manual'); if(m) draft.manual=m.value; };
   document.querySelectorAll('.cand').forEach(b=>b.onclick=()=>{ keep(); draft.pick=+b.dataset.i; render(); });
   document.querySelectorAll('.chips').forEach(g=>g.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{ keep(); draft[g.dataset.k]=b.dataset.v; render(); }));
